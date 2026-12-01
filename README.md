@@ -55,7 +55,7 @@ install the **[Touchbar Claude plugin for Orca](https://github.com/keltuo/touchb
 - The **Agents** page lists every Orca agent. Tap one to switch to its terminal.
 - **Slash commands** go into the Claude agent in the workspace you're looking at. Orca types them itself, so no Accessibility permission is needed.
 - The **/** page also lists that workspace's own `.claude/commands` and skills.
-- Orca's **status bar** shows the same thing (*Running a command · 1m 5s*, *Needs you · fix-login*, *Done in 3m*). Click it, or press **⌘⌥J**, to jump to the agent that needs you.
+- Orca's **status bar** shows the same thing (*Running a command · 1m 5s*, *Needs you · fix-login*, *Done in 3m*). Click it to jump to the agent that needs you (or run *Touchbar Claude: Jump to the agent that needs me* from Orca's command palette).
 - Orca → Settings → Plugins → Touchbar Claude turns the status item, slash commands and prompt answers on or off.
 
 The plugin shares state only through `~/.claude/claudebar/orca/`. From there it accepts only slash commands, and choices that the prompt on screen offers. See [keltuo/touchbar-claude-orca](https://github.com/keltuo/touchbar-claude-orca). Install only the plugin with `./install.sh --orca`. To use a local checkout of it instead, run `TOUCHBAR_ORCA_PLUGIN=/path/to/touchbar-claude-orca ./install.sh --orca`.
