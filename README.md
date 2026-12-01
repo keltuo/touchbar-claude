@@ -137,7 +137,9 @@ If you have an Apple Development certificate (any Xcode sign-in gives you one), 
 
 ### Already have a status line?
 
-The installer leaves your status line in place, so the context limit and usage won't show. To get both, add this near the top of your status line script:
+Yours stays. If you already have one (your own, or the one an app like Orca sets), `./install.sh` offers to **chain** them: Touchbar Claude's status line runs first with the same input (it prints nothing, just saves plan usage and the context limit for the Stats page), then yours, which shows exactly what it does now. `./install.sh --uninstall` puts yours back as it was. If an app rewrites its status line later, run `./install.sh` again.
+
+Without the chain, the Stats page still gets plan usage from Claude Code's own cache, just less often. Or add this near the top of your status line script yourself:
 
 ```bash
 input=$(cat)

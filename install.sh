@@ -117,7 +117,7 @@ if [ "$1" = "--uninstall" ]; then
     "$ORCA" plugin uninstall "$CATALOG_KEY" >/dev/null 2>&1 || true
   fi
   python3 - "$SETTINGS" remove <<'PY'
-import json, sys
+import json, os, sys
 p = sys.argv[1]
 s = json.load(open(p))
 hooks = s.get("hooks", {})
@@ -125,7 +125,14 @@ for ev in list(hooks):
     hooks[ev] = [g for g in hooks[ev] if not any("claudebar-hook" in h.get("command", "") for h in g.get("hooks", []))]
     if not hooks[ev]: del hooks[ev]
 if not hooks: s.pop("hooks", None)
-if "claudebar" in s.get("statusLine", {}).get("command", ""): s.pop("statusLine")
+c = s.get("statusLine", {}).get("command", "")
+if "claudebar-statusline-chain" in c:
+    # Put back the status line you had before Touchbar Claude chained in front of it.
+    prev = os.path.expanduser("~/.claude/claudebar/statusline-previous.json")
+    if os.path.exists(prev): s["statusLine"] = json.load(open(prev))
+    else: s.pop("statusLine")
+elif "claudebar" in c:
+    s.pop("statusLine")
 json.dump(s, open(p, "w"), indent=2)
 PY
   launchctl unload "$AGENT" 2>/dev/null || true
@@ -141,9 +148,35 @@ cp hooks/claudebar-hook.sh "$HOOK_DIR/claudebar-hook.sh"
 chmod +x "$HOOK_DIR/claudebar-hook.sh"
 cp hooks/claudebar-statusline.sh "$HOOK_DIR/claudebar-statusline.sh"
 chmod +x "$HOOK_DIR/claudebar-statusline.sh"
+cp hooks/claudebar-statusline-chain.sh "$HOOK_DIR/claudebar-statusline-chain.sh"
+chmod +x "$HOOK_DIR/claudebar-statusline-chain.sh"
+
+# A status line of your own (or one an app like Orca set) stays. With your OK, Touchbar Claude's runs
+# in front of it, so the Stats page gets plan usage and context limits too.
+CHAIN=no
+existing=$(python3 - "$SETTINGS" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+s = json.load(open(p)) if os.path.exists(p) else {}
+c = (s.get("statusLine") or {}).get("command", "")
+print("none" if not c else "ours" if "claudebar" in c else "orca" if ".orca/agent-hooks/claude-statusline" in c else "other")
+PY
+)
+case "$existing" in
+  orca|other)
+    echo
+    if [ "$existing" = orca ]; then echo "Orca's status line is set in $SETTINGS."; else echo "You already have a status line in $SETTINGS."; fi
+    echo "Touchbar Claude can run its own in front of it: it prints nothing and saves your plan usage and"
+    echo "context limit for the Stats page. Yours keeps running and showing exactly what it does now."
+    echo "./install.sh --uninstall puts it back as it was."
+    printf "Chain them? [y/N] "
+    read -r yes </dev/tty || yes=""
+    case "$yes" in y|Y|yes) CHAIN=yes ;; esac
+    ;;
+esac
 
 [ -f "$SETTINGS" ] && cp "$SETTINGS" "$SETTINGS.claudebar-backup"
-python3 - "$SETTINGS" <<'PY'
+CHAIN="$CHAIN" python3 - "$SETTINGS" <<'PY'
 import json, os, sys
 p = sys.argv[1]
 s = json.load(open(p)) if os.path.exists(p) else {}
@@ -164,11 +197,20 @@ for ev, matcher, st in wanted:
     if matcher: g = {"matcher": matcher, **g}
     groups.append(g)
     hooks[ev] = groups
-# Status line: only claim it if you don't already have one (it prints nothing).
-if "statusLine" not in s:
+# Status line: ours when you have none (it prints nothing); in front of yours when you said so.
+sl = s.get("statusLine")
+if not sl or not sl.get("command"):
     s["statusLine"] = {"type": "command", "command": '"$HOME/.claude/claudebar/claudebar-statusline.sh"'}
-elif "claudebar" not in s["statusLine"].get("command", ""):
-    print("You already have a statusLine, so plan usage % won't be shown on the Touch Bar.")
+elif "claudebar" in sl.get("command", ""):
+    pass   # ours, or already chained
+elif os.environ.get("CHAIN") == "yes":
+    d = os.path.expanduser("~/.claude/claudebar")
+    json.dump(sl, open(os.path.join(d, "statusline-previous.json"), "w"), indent=2)   # for --uninstall
+    open(os.path.join(d, "statusline-previous.cmd"), "w").write(sl["command"])         # what the chain runs
+    s["statusLine"] = {**sl, "command": '"$HOME/.claude/claudebar/claudebar-statusline-chain.sh"'}
+    print("Status line: Touchbar Claude's now runs in front of yours.")
+else:
+    print("You already have a statusLine, so plan usage % and context limits come only from Claude Code's own cache.")
 json.dump(s, open(p, "w"), indent=2)
 print("Hooks installed in", p)
 PY
