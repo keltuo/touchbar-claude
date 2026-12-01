@@ -52,6 +52,9 @@ final class StatusModel {
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
     static let doneHold: Double = 60         // wave the flag this long, then go back to idle
     static let staleWorking: Double = 20 * 60
+    /// A hook-only "waiting" this old is a session that went away without saying so (a closed Orca
+    /// chat, a killed process): the prompt isn't there any more. Orca's own sessions never go stale.
+    static let staleWaiting: Double = 30 * 60
 
     private(set) var mood: Mood = .idle
     private(set) var animStart = CACurrentMediaTime()
@@ -133,7 +136,10 @@ final class StatusModel {
         // Orca's own status is live (its rows go away with the terminal), so it never goes stale.
         return sessions.filter { $0.state == "working" && ($0.id.hasPrefix("orca-") || now - $0.updated < Self.staleWorking) }
     }
-    var waiting: [Session] { sessions.filter { $0.state == "waiting" } }
+    var waiting: [Session] {
+        let now = Date().timeIntervalSince1970
+        return sessions.filter { $0.state == "waiting" && ($0.orca != nil || now - $0.updated < Self.staleWaiting) }
+    }
     var done: [Session] {
         let now = Date().timeIntervalSince1970
         return sessions.filter { $0.state == "done" && now - $0.since < Self.doneHold }
@@ -267,9 +273,11 @@ final class StatusModel {
     func agentEntries() -> [AgentEntry] {
         let now = Date().timeIntervalSince1970
         let busy = Set(working.map(\.id))
+        let waitingIds = Set(waiting.map(\.id))
         return sessions.sorted { $0.updated > $1.updated }.map { s in
             var state = s.state
             if state == "working", !busy.contains(s.id) { state = "idle" }        // stale
+            if state == "waiting", !waitingIds.contains(s.id) { state = "idle" }  // stale
             if state == "done", now - s.since >= Self.doneHold { state = "idle" }
             if let a = s.orca {
                 let title = !a.workspaceName.isEmpty ? a.workspaceName : (!a.project.isEmpty ? a.project : a.title)
