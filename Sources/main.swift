@@ -338,9 +338,16 @@ final class StatusModel {
         case .waiting:
             let n = waiting.count
             var sub = n > 1 ? "\(n) sessions are asking for permission" : "Claude is asking for permission"
+            let place = { (a: OrcaBridge.Agent) in a.workspaceName.isEmpty ? a.branch : a.workspaceName }
+            // A prompt you can answer from the bar: its buttons say what's asked, so the title says
+            // who asks, the session's name, with its workspace after it.
+            if !isPreview, let a = promptTarget {
+                let name = Self.sessionName(a)
+                let ws = place(a)
+                return Scene(mood: .waiting, t: t, title: name, subtitle: ws.isEmpty || ws == name ? a.displayName : ws)
+            }
             if n == 1, !isPreview, let a = waiting.first?.orca {
-                let place = a.workspaceName.isEmpty ? a.branch : a.workspaceName
-                sub = place.isEmpty ? "\(a.displayName) needs you in Orca" : "\(a.displayName) needs you · \(place)"
+                sub = place(a).isEmpty ? "\(a.displayName) needs you in Orca" : "\(a.displayName) needs you · \(place(a))"
             }
             return Scene(mood: .waiting, t: t, title: "Needs you", subtitle: sub)
         case .working:
@@ -366,6 +373,17 @@ final class StatusModel {
             }
             return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
         }
+    }
+
+    /// What a session is called: the title its agent gives its terminal ("Fix the login bug"), without
+    /// the spinner glyph in front; else its workspace, else the agent's name.
+    static func sessionName(_ a: OrcaBridge.Agent) -> String {
+        var t = a.title.trimmingCharacters(in: .whitespaces)
+        while let c = t.unicodeScalars.first, !CharacterSet.alphanumerics.contains(c) { t.unicodeScalars.removeFirst() }
+        t = t.trimmingCharacters(in: .whitespaces)
+        let generic = ["", a.agent, a.displayName.lowercased(), "claude code", "codex"]
+        if !generic.contains(t.lowercased()) { return t }
+        return a.workspaceName.isEmpty ? a.displayName : a.workspaceName
     }
 
     static func label(for tool: String) -> String {

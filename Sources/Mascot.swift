@@ -760,11 +760,21 @@ enum Renderer {
         ])
         let th = title.size().height
         let y = bounds.midY - th / 2
-        title.draw(at: NSPoint(x: x, y: y))
+        // A title too long for the room left beside a subtitle (a session's name) takes the whole
+        // width instead, cut with "…", and the subtitle steps aside.
+        let fullRoom = max(0, maxX - x)
+        let showSub = !sc.subtitle.isEmpty && title.size().width <= fullRoom - 60
+        let titleWidth = min(title.size().width, fullRoom)
+        let titleStyle = NSMutableParagraphStyle()
+        titleStyle.lineBreakMode = .byTruncatingTail
+        let cut = NSMutableAttributedString(attributedString: title)
+        cut.addAttribute(.paragraphStyle, value: titleStyle, range: NSRange(location: 0, length: cut.length))
+        cut.draw(with: NSRect(x: x, y: y, width: titleWidth, height: th), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         // While working, the subtitle sits after a fixed column (wide enough for the longest
         // spinner verb plus "..."), so it doesn't jump as the words and dots change.
-        let titleCol = sc.mood == .working ? workingTitleWidth : title.size().width
+        let titleCol = sc.mood == .working ? workingTitleWidth : titleWidth
         let subX = x + titleCol + 10
+        guard showSub else { return }
         sub.draw(with: NSRect(x: subX, y: y + (th - sub.size().height) / 2 + 0.5, width: max(0, maxX - subX), height: sub.size().height),
                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
