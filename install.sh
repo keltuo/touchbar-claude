@@ -1,15 +1,121 @@
 #!/bin/sh
 # Builds Touchbar Claude, installs the Claude Code hooks, and (optionally) starts it at login.
-#   ./install.sh            build + hooks + launch
+#   ./install.sh            build + hooks + launch (+ the Orca plugin, when Orca is installed)
 #   ./install.sh --login    also start Touchbar Claude automatically when you log in
+#   ./install.sh --orca     only (re)install the Orca plugin
 #   ./install.sh --uninstall
 set -e
 cd "$(dirname "$0")"
 HOOK_DIR="$HOME/.claude/claudebar"
 SETTINGS="$HOME/.claude/settings.json"
 AGENT="$HOME/Library/LaunchAgents/com.touchbarclaude.app.plist"
+# The Touchbar Claude plugin for Orca lives in its own repository (it's listed in Orca's plugin
+# directory). TOUCHBAR_ORCA_PLUGIN=/path/to/a/checkout installs a local copy instead, for working on it.
+PLUGIN_SOURCE="${TOUCHBAR_ORCA_PLUGIN:-keltuo/touchbar-claude-orca}"
+CATALOG_KEY="keltuo.touchbar-claude"   # installed from GitHub / the plugin directory
+LOCAL_KEY="local.touchbar-claude"      # installed from a folder
+
+# The `orca` command line tool, when Orca (https://github.com/stablyai/orca) is installed. Another
+# tool can be called `orca` too (Plotly's image exporter, say), so it must know `plugin install`.
+orca_cli() {
+  for c in "$(command -v orca 2>/dev/null)" \
+           /Applications/Orca.app/Contents/Resources/bin/orca \
+           "$HOME/Applications/Orca.app/Contents/Resources/bin/orca"; do
+    if [ -n "$c" ] && [ -x "$c" ] && "$c" plugin install --help >/dev/null 2>&1; then
+      echo "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The fingerprint Orca wants for --approve, from a refused install/update (empty if none).
+approval_fingerprint() {
+  python3 -c '
+import json, re, sys
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw)
+except Exception:
+    data = None
+def find(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k == "fingerprint" and isinstance(v, str): return v
+            r = find(v)
+            if r: return r
+    elif isinstance(o, list):
+        for v in o:
+            r = find(v)
+            if r: return r
+    return None
+fp = find(data) if data is not None else None
+if not fp:
+    m = re.search(r"--approve[ =]+([A-Za-z0-9_.:-]+)", raw)
+    fp = m.group(1) if m else ""
+print(fp)
+' 2>/dev/null
+}
+
+# Runs `orca plugin install|update <target>`. Code plugins need approval: this shows what the plugin
+# gets and approves only when you say yes.
+orca_with_approval() {
+  verb=$1; target=$2
+  out=$("$ORCA" plugin "$verb" "$target" --json 2>&1) && { echo "Orca plugin ${verb}ed."; return 0; }
+  fp=$(printf '%s' "$out" | approval_fingerprint)
+  if [ -z "$fp" ]; then
+    echo "Couldn't $verb the Orca plugin:"; printf '%s\n' "$out"
+    echo "If Orca says plugins are off: Orca → Settings → Plugins → Turn on plugins, then run ./install.sh --orca"
+    return 0
+  fi
+  echo
+  echo "The Touchbar Claude plugin for Orca asks for:"
+  echo "  - running its own code in Orca (a small Node worker; source: github.com/keltuo/touchbar-claude-orca)"
+  echo "  - agent:read, workspace:read     to see what your agents are doing and in which workspace"
+  echo "  - workspace:write                to jump to an agent's terminal when you tap the Touch Bar"
+  echo "  - terminal:read                  to read the choices of a permission prompt on its screen"
+  echo "  - terminal:send                  to type the slash command or the choice you tap"
+  echo "  - settings:own                   its own settings in Orca → Settings → Plugins"
+  printf "Allow it? [y/N] "
+  read -r yes </dev/tty || yes=""
+  case "$yes" in
+    y|Y|yes) "$ORCA" plugin "$verb" "$target" --approve "$fp" >/dev/null && echo "Orca plugin ${verb}ed." \
+               || echo "Orca refused it; try: $ORCA plugin $verb \"$target\"" ;;
+    *) echo "Skipped. Do it later with: ./install.sh --orca" ;;
+  esac
+}
+
+# Installs the plugin into Orca, or updates it. Never two copies: both would write the same state file.
+install_orca_plugin() {
+  ORCA=$(orca_cli) || true
+  [ -n "$ORCA" ] || { echo "Orca not found: skipping the Orca plugin."; return 0; }
+  installed=$("$ORCA" plugin list --json 2>/dev/null || true)
+  has() { printf '%s' "$installed" | grep -q "\"$1\""; }
+  if [ -d "$PLUGIN_SOURCE" ]; then
+    has "$CATALOG_KEY" && "$ORCA" plugin uninstall "$CATALOG_KEY" >/dev/null 2>&1 || true
+    has "$LOCAL_KEY" && "$ORCA" plugin uninstall "$LOCAL_KEY" >/dev/null 2>&1 || true   # picks up the new files
+    orca_with_approval install "$(cd "$PLUGIN_SOURCE" && pwd)"
+    return 0
+  fi
+  has "$LOCAL_KEY" && "$ORCA" plugin uninstall "$LOCAL_KEY" >/dev/null 2>&1 || true
+  if has "$CATALOG_KEY"; then
+    orca_with_approval update "$CATALOG_KEY"
+  else
+    orca_with_approval install "$PLUGIN_SOURCE"
+  fi
+}
+
+if [ "$1" = "--orca" ]; then
+  install_orca_plugin
+  exit 0
+fi
 
 if [ "$1" = "--uninstall" ]; then
+  ORCA=$(orca_cli) || true
+  if [ -n "$ORCA" ]; then
+    "$ORCA" plugin uninstall "$LOCAL_KEY" >/dev/null 2>&1 || true
+    "$ORCA" plugin uninstall "$CATALOG_KEY" >/dev/null 2>&1 || true
+  fi
   python3 - "$SETTINGS" remove <<'PY'
 import json, sys
 p = sys.argv[1]
@@ -82,6 +188,8 @@ PLIST
   launchctl load "$AGENT"
   echo "Touchbar Claude will start at login."
 fi
+
+install_orca_plugin
 
 pkill -x TouchbarClaude 2>/dev/null || true
 sleep 0.5

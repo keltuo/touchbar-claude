@@ -40,10 +40,14 @@ enum PrivateTouchBar {
     }
 }
 
-// MARK: - Status model (reads the files the Claude Code hook writes)
+// MARK: - Status model (reads the files the Claude Code hook and the Orca plugin write)
 
 final class StatusModel {
-    struct Session { var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String }
+    struct Session {
+        var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String
+        /// The Orca agent this session runs in, when Orca runs it (its terminal is where taps and commands go).
+        var orca: OrcaBridge.Agent? = nil
+    }
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
     static let doneHold: Double = 60         // wave the flag this long, then go back to idle
@@ -95,12 +99,30 @@ final class StatusModel {
             if now - up > 12 * 3600 { try? fm.removeItem(at: url); continue }   // abandoned session
             out.append(Session(id: f, state: parts[0], since: since, workStart: ws, updated: up, tool: parts.count > 4 ? parts[4] : ""))
         }
+        return merged(hooks: out, orca: OrcaBridge.read())
+    }
+
+    /// Adds Orca's agents. A Claude session that the hook already reports (same session id) stays
+    /// one session: the hook's (it knows the tool), told which Orca terminal it is in.
+    static func merged(hooks: [Session], orca: OrcaBridge.Snapshot?) -> [Session] {
+        guard let orca, !orca.agents.isEmpty else { return hooks }
+        var out = hooks
+        for a in orca.agents {
+            if let sid = a.sessionId, let i = out.firstIndex(where: { $0.id == sid }) {
+                out[i].orca = a
+                continue
+            }
+            out.append(Session(id: "orca-" + a.key.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" },
+                               state: a.mood, since: a.since, workStart: a.workStart, updated: a.updated,
+                               tool: a.tool, orca: a))
+        }
         return out
     }
 
     var working: [Session] {
         let now = Date().timeIntervalSince1970
-        return sessions.filter { $0.state == "working" && now - $0.updated < Self.staleWorking }
+        // Orca's own status is live (its rows go away with the terminal), so it never goes stale.
+        return sessions.filter { $0.state == "working" && ($0.id.hasPrefix("orca-") || now - $0.updated < Self.staleWorking) }
     }
     var waiting: [Session] { sessions.filter { $0.state == "waiting" } }
     var done: [Session] {
@@ -137,6 +159,7 @@ final class StatusModel {
         let sid = focusSession?.id
         if let c = detailCache, now - c.at < 1, c.sid == sid { return (c.details, c.limits) }
         var d: SessionDetails?
+        var limitsId = sid
         if let sid {
             let meta = Self.dir.deletingLastPathComponent().appendingPathComponent("meta/\(sid)")
             if let lines = (try? String(contentsOf: meta, encoding: .utf8))?.components(separatedBy: "\n"), lines.count > 1 {
@@ -145,10 +168,21 @@ final class StatusModel {
                 info.project = lines.count > 5 ? lines[4] : (lines[1] as NSString).lastPathComponent
                 info.branch = lines.count > 5 ? lines[5] : ""
                 d = info
+            } else if let a = focusSession?.orca {
+                // Only Orca knows this one: its workspace, and for Claude the transcript by session id.
+                var info = SessionDetails()
+                if a.isClaude, let s = a.sessionId, let path = OrcaBridge.transcript(sessionId: s) {
+                    info = reader.details(transcript: path) ?? info
+                    limitsId = s
+                }
+                info.project = !a.project.isEmpty ? a.project : (a.path as NSString).lastPathComponent
+                info.branch = a.branch
+                if info.model.isEmpty, !a.isClaude { info.model = a.displayName }
+                d = info
             }
         }
         var l: Limits?
-        if let sid, let d { l = Limits.read(sessionId: sid, details: d) }
+        if let id = limitsId, let d { l = Limits.read(sessionId: id, details: d) }
         detailCache = (now, sid, d, l)
         return (d, l)
     }
@@ -157,7 +191,12 @@ final class StatusModel {
 
     /// Brings the app running the focus session to the front (Terminal, iTerm, VS Code, Claude...).
     func activateFocusApp() {
-        focusApp()?.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        // In Orca: straight to the agent's own terminal, not just the app.
+        if let t = focusSession?.orca?.terminalId, OrcaBridge.read() != nil {
+            OrcaBridge.focus(t)
+            return
+        }
+        focusApp()?.bringForward()
     }
 
     /// The hook's notes on a session: transcript, cwd, app, ancestor pids, project, branch, project commands.
@@ -167,7 +206,7 @@ final class StatusModel {
     }
 
     /// The GUI app hosting a session: walk up from its first ancestor still alive, else its bundle id.
-    private static func hostApp(_ lines: [String]) -> NSRunningApplication? {
+    static func hostApp(_ lines: [String]) -> NSRunningApplication? {
         let pids = (lines.count > 3 ? lines[3] : "").split(separator: " ").compactMap { pid_t($0) }
         if let live = pids.first(where: { kill($0, 0) == 0 }), let app = guiApp(above: live) { return app }
         if lines.count > 2, !lines[2].isEmpty {
@@ -177,21 +216,78 @@ final class StatusModel {
     }
 
     func focusApp() -> NSRunningApplication? {
+        if focusSession?.orca != nil, let orca = OrcaBridge.app { return orca }
         if let sid = focusSession?.id, let app = Self.hostApp(meta(sid)) { return app }
         // No session info: fall back to the Claude desktop app if it's open.
         return NSRunningApplication.runningApplications(withBundleIdentifier: CommandCatalog.desktopBundleId).first
     }
 
+    /// Where a slash command goes. `orca`: the Orca agent whose terminal the plugin types it into.
+    struct CommandTarget {
+        var app: NSRunningApplication?
+        var meta: [String]
+        var orca: OrcaBridge.Agent?
+    }
+
     /// Where a slash command should go: the app you're in, if it runs a Claude session (its most
-    /// recent one), else the app of the session the bar is about.
-    func commandTarget() -> (app: NSRunningApplication?, meta: [String]) {
+    /// recent one), else the app of the session the bar is about. In Orca, the Claude agent in the
+    /// workspace you're looking at.
+    func commandTarget() -> CommandTarget {
+        let byRecent = sessions.sorted(by: { $0.updated > $1.updated })
         if let front = NSWorkspace.shared.frontmostApplication {
-            for s in sessions.sorted(by: { $0.updated > $1.updated }) {
+            if front.bundleIdentifier == OrcaBridge.bundleId, let snap = OrcaBridge.read() {
+                let claude = byRecent.filter { $0.orca?.isClaude == true && $0.orca?.terminalId != nil }
+                // The one you're looking at (focused workspace), else any Claude agent in Orca.
+                let visible = claude.first { s in s.orca.flatMap { $0.terminalId }.map(snap.focusedTerminals.contains) ?? false }
+                    ?? claude.first { s in snap.focusedWorkspaceId != nil && s.orca?.workspaceId == snap.focusedWorkspaceId }
+                if let s = visible ?? claude.first { return CommandTarget(app: front, meta: meta(s.id), orca: s.orca) }
+            }
+            for s in byRecent where s.orca == nil {
                 let lines = meta(s.id)
-                if Self.hostApp(lines)?.processIdentifier == front.processIdentifier { return (front, lines) }
+                if Self.hostApp(lines)?.processIdentifier == front.processIdentifier { return CommandTarget(app: front, meta: lines, orca: nil) }
             }
         }
-        return (focusApp(), focusSession.map { meta($0.id) } ?? [])
+        let s = focusSession
+        let orca = (s?.orca?.isClaude == true && OrcaBridge.read() != nil) ? s?.orca : nil
+        return CommandTarget(app: focusApp(), meta: s.map { meta($0.id) } ?? [], orca: orca)
+    }
+
+    // MARK: Agents page and permission prompts
+
+    /// Every session, for the agents page. Done fades to idle after the same hold as the mascot.
+    func agentEntries() -> [AgentEntry] {
+        let now = Date().timeIntervalSince1970
+        let busy = Set(working.map(\.id))
+        return sessions.sorted { $0.updated > $1.updated }.map { s in
+            var state = s.state
+            if state == "working", !busy.contains(s.id) { state = "idle" }        // stale
+            if state == "done", now - s.since >= Self.doneHold { state = "idle" }
+            if let a = s.orca {
+                let title = !a.workspaceName.isEmpty ? a.workspaceName : (!a.project.isEmpty ? a.project : a.title)
+                return AgentEntry(id: s.id, title: title.isEmpty ? a.displayName : title, detail: a.displayName,
+                                  state: state, terminalId: a.terminalId)
+            }
+            let lines = meta(s.id)
+            let project = lines.count > 4 && !lines[4].isEmpty ? lines[4] : (lines.count > 1 ? (lines[1] as NSString).lastPathComponent : "")
+            let app = Self.hostApp(lines)?.localizedName ?? ""
+            return AgentEntry(id: s.id, title: project.isEmpty ? "Claude" : project, detail: app.isEmpty ? "Claude" : app,
+                              state: state, terminalId: nil)
+        }
+    }
+
+    /// Brings a session from the agents page forward: its Orca terminal, or its app.
+    func activate(_ e: AgentEntry) {
+        if let t = e.terminalId, OrcaBridge.read() != nil {
+            OrcaBridge.focus(t)
+        } else {
+            Self.hostApp(meta(e.id))?.bringForward()
+        }
+    }
+
+    /// The Orca agent whose permission prompt the bar can answer now: the newest one waiting on you.
+    var promptTarget: OrcaBridge.Agent? {
+        guard mood == .waiting, preview == nil, let snap = OrcaBridge.read(), snap.accepts.contains("answer") else { return nil }
+        return waiting.sorted { $0.updated > $1.updated }.compactMap(\.orca).first { $0.prompt != nil && $0.terminalId != nil }
     }
 
     private var usageCache: (at: Double, usage: AccountUsage?)?
@@ -232,14 +328,20 @@ final class StatusModel {
             return Scene(mood: .idle, t: t, title: "Ready", subtitle: "Waiting for your prompt")
         case .waiting:
             let n = waiting.count
-            return Scene(mood: .waiting, t: t, title: "Needs you",
-                         subtitle: n > 1 ? "\(n) sessions are asking for permission" : "Claude is asking for permission")
+            var sub = n > 1 ? "\(n) sessions are asking for permission" : "Claude is asking for permission"
+            if n == 1, !isPreview, let a = waiting.first?.orca {
+                let place = a.workspaceName.isEmpty ? a.branch : a.workspaceName
+                sub = place.isEmpty ? "\(a.displayName) needs you in Orca" : "\(a.displayName) needs you · \(place)"
+            }
+            return Scene(mood: .waiting, t: t, title: "Needs you", subtitle: sub)
         case .working:
             let dots = String(repeating: ".", count: Int(t * 2.5) % 4)
             let w = working.sorted { $0.updated > $1.updated }
             var sub: String
             if let s = w.first, !isPreview {
-                sub = "\(Self.label(for: s.tool)) · \(Self.duration(now - s.workStart))"
+                // Other agents in Orca (Codex...) don't report tools: name the agent instead.
+                let what = s.tool.isEmpty && s.orca.map({ !$0.isClaude }) == true ? "\(s.orca!.displayName) at work" : Self.label(for: s.tool)
+                sub = "\(what) · \(Self.duration(now - s.workStart))"
                 if w.count > 1 { sub += " · \(w.count) sessions" }
             } else {
                 sub = "Editing files · \(Self.duration(t))"
@@ -303,6 +405,8 @@ final class MascotView: NSView {
     /// Full bar only: show model / context / usage instead of the status text.
     var detailsUntil: Double = 0
     var showingDetails: Bool { !compact && CACurrentMediaTime() < detailsUntil }
+    /// Full bar only: width the permission buttons cover on the right, kept clear of the text.
+    var reservedRight: CGFloat = 0
     func toggleDetails() { detailsUntil = showingDetails ? 0 : CACurrentMediaTime() + 15 }
 
     init(model: StatusModel, compact: Bool) {
@@ -320,12 +424,12 @@ final class MascotView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Room for the page + the page switcher (112). The 15"/16" Touch Bar has 660 pt for apps; the 13" one
+    /// Room for the page + the page switcher (148). The 15"/16" Touch Bar has 660 pt for apps; the 13" one
     /// (2008 px, not 2170) about 81 pt less, and the switcher buttons would be dropped if the page didn't shrink.
     /// Override with `defaults write com.touchbarclaude.app pageWidth -float <pt>`.
     static let fullWidth: CGFloat = {
         if let w = UserDefaults.standard.object(forKey: "pageWidth") as? Double, w >= 300 { return CGFloat(w) }
-        return smallTouchBar ? 455 : 540
+        return smallTouchBar ? 419 : 504
     }()
 
     /// 13-inch MacBook Pros with a Touch Bar (2016-2022).
@@ -360,7 +464,9 @@ final class MascotView: NSView {
             let (d, l) = model.detailInfo()
             DetailsRenderer.draw(c, bounds: bounds, details: d, limits: l)
         } else {
-            Renderer.draw(c, bounds: bounds, scene: model.scene(), compact: compact)
+            var b = bounds
+            b.size.width -= reservedRight
+            Renderer.draw(c, bounds: b, scene: model.scene(), compact: compact)
         }
     }
 }
@@ -377,15 +483,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     var fullView: MascotView!
     var statusItem: NSStatusItem!
 
-    // Pages: the mascot (status), "/" (slash commands) and stats, switched from the right of the bar.
-    enum Page: Int { case status, commands, stats }
+    // Pages: the mascot (status), the agents, "/" (slash commands) and stats, switched from the right of the bar.
+    enum Page: Int { case status, agents, commands, stats }
     private(set) var page: Page = .status
     let pageHost = NSView()
     let commandsPage = CommandsPage(frame: .zero)
+    let agentsPage = AgentsPage(frame: .zero)
+    let promptBar = PromptBar(frame: .zero)
+    private var lastAgentsRefresh = 0.0
+    private var answeredUntil = 0.0
     let today = TodayStats()
     var statsView: StatsView!
     var nav: NSSegmentedControl!
-    static let navWidth: CGFloat = 112
+    static let navWidth: CGFloat = 148
 
     /// Press Return after typing a command (off: it's typed and you press Return yourself).
     var runCommands: Bool {
@@ -556,8 +666,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private func frame() {
         model.tick()
         checkScreenshot()
+        updatePromptBar()
         switch page {
         case .status: fullView.needsDisplay = true
+        case .agents:
+            let now = CACurrentMediaTime()
+            if now - lastAgentsRefresh >= 1 { lastAgentsRefresh = now; agentsPage.setEntries(model.agentEntries()) }
         case .stats:
             today.refresh(ifOlderThan: 15)
             statsView.needsDisplay = true
@@ -571,10 +685,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private func setupPages() {
         statsView = StatsView(model: model, today: today)
         commandsPage.onPick = { [weak self] cmd in self?.send(cmd) }
+        agentsPage.onPick = { [weak self] e in self?.model.activate(e) }
+        promptBar.onPick = { [weak self] o in self?.answer(o) }
+        promptBar.isHidden = true
         pageHost.translatesAutoresizingMaskIntoConstraints = false
         pageHost.widthAnchor.constraint(equalToConstant: MascotView.fullWidth).isActive = true
         pageHost.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        for v in [fullView!, commandsPage, statsView!] as [NSView] {
+        for v in [fullView!, agentsPage, commandsPage, statsView!] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             pageHost.addSubview(v)
             NSLayoutConstraint.activate([
@@ -585,16 +702,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             ])
         }
 
-        nav = NSSegmentedControl(labels: ["", "/", ""], trackingMode: .selectOne, target: self, action: #selector(navChanged(_:)))
+        // The permission buttons sit over the right end of the status page.
+        promptBar.translatesAutoresizingMaskIntoConstraints = false
+        pageHost.addSubview(promptBar)
+        NSLayoutConstraint.activate([
+            promptBar.trailingAnchor.constraint(equalTo: pageHost.trailingAnchor, constant: -4),
+            promptBar.topAnchor.constraint(equalTo: pageHost.topAnchor),
+            promptBar.bottomAnchor.constraint(equalTo: pageHost.bottomAnchor),
+        ])
+
+        nav = NSSegmentedControl(labels: ["", "", "/", ""], trackingMode: .selectOne, target: self, action: #selector(navChanged(_:)))
         nav.setImage(Self.menuIcon(), forSegment: 0)
-        if let chart = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "Stats") {
-            nav.setImage(chart, forSegment: 2)
+        if let stack = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "Agents") {
+            nav.setImage(stack, forSegment: 1)
         } else {
-            nav.setLabel("Stats", forSegment: 2)
+            nav.setLabel("All", forSegment: 1)
         }
-        nav.setLabel("/", forSegment: 1)
+        if let chart = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "Stats") {
+            nav.setImage(chart, forSegment: 3)
+        } else {
+            nav.setLabel("Stats", forSegment: 3)
+        }
+        nav.setLabel("/", forSegment: 2)
         nav.font = .systemFont(ofSize: 17, weight: .semibold)
-        for i in 0..<3 { nav.setWidth((Self.navWidth - 8) / 3, forSegment: i) }
+        for i in 0..<4 { nav.setWidth((Self.navWidth - 8) / 4, forSegment: i) }
         nav.widthAnchor.constraint(equalToConstant: Self.navWidth).isActive = true
         setPage(.status)
     }
@@ -602,10 +733,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     func setPage(_ p: Page) {
         page = p
         fullView.isHidden = p != .status
+        agentsPage.isHidden = p != .agents
         commandsPage.isHidden = p != .commands
         statsView.isHidden = p != .stats
         nav.selectedSegment = p.rawValue
+        updatePromptBar()
         switch p {
+        case .agents:
+            lastAgentsRefresh = CACurrentMediaTime()
+            agentsPage.setEntries(model.agentEntries())
         case .commands: loadCommands()
         case .stats: today.refresh(ifOlderThan: 5)
         case .status: break
@@ -623,25 +759,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             || (target.meta.count > 2 && target.meta[2] == CommandCatalog.desktopBundleId)
             // No terminal in the VS Code / Cursor extension panel or the Claude app: leave out terminal-only commands.
             || (target.meta.count > 7 && ["claude-vscode", "claude-desktop"].contains(target.meta[7]))
-        let project = target.meta.count > 6 ? target.meta[6].split(separator: " ").map(String.init) : []
+        var project = target.meta.count > 6 ? target.meta[6].split(separator: " ").map(String.init) : []
+        if project.isEmpty, let a = target.orca { project = a.projectCommands }   // Orca's plugin lists them instead
         commandsPage.setCommands(CommandCatalog.load(desktop: desktop, projectCommands: project))
     }
 
     /// Types "/name" into the app running Claude (bringing it forward first), and Return if that's on.
+    /// For a session in Orca, the Orca plugin types it into that agent's own terminal instead.
     private func send(_ cmd: SlashCommand) {
+        let target = model.commandTarget()
+        if let a = target.orca, let terminal = a.terminalId {
+            guard OrcaBridge.read()?.accepts.contains("send") ?? false else {
+                commandsPage.toast("Slash commands are turned off in Orca → Settings → Plugins → Touchbar Claude")
+                return
+            }
+            let text = "/" + cmd.name, run = runCommands
+            guard OrcaBridge.send(text, to: terminal, enter: run) else {
+                commandsPage.toast("Couldn't reach the Orca plugin. Is it turned on in Orca?")
+                return
+            }
+            OrcaBridge.focus(terminal)
+            let place = a.workspaceName.isEmpty ? "Orca" : a.workspaceName
+            commandsPage.toast(run ? "Ran \(text) in \(place)" : "Typed \(text) in \(place). Press Return to run it")
+            return
+        }
         guard KeyTyper.allowed else {
             KeyTyper.requestAccess()
             commandsPage.toast("Allow Touchbar Claude in Settings → Privacy & Security → Accessibility, then tap again", seconds: 5)
             return
         }
-        guard let app = model.commandTarget().app else {
+        guard let app = target.app else {
             commandsPage.toast("No Claude session found. Start Claude first")
             return
         }
         let text = "/" + cmd.name, run = runCommands
         let name = app.localizedName ?? "Claude"
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
-            app.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+            app.bringForward()
         }
         // Only type once that app is really in front, so keystrokes never land somewhere else.
         func attempt(_ n: Int) {
@@ -658,6 +812,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             }
         }
         attempt(0)
+    }
+
+    // MARK: Permission prompts
+
+    /// Shows the waiting agent's choices next to the mascot, or hides them.
+    private func updatePromptBar() {
+        // Just answered: the plugin takes a moment to clear the prompt; don't offer it again meanwhile.
+        let answering = CACurrentMediaTime() < answeredUntil
+        let target = page == .status && !fullView.showingDetails && !answering ? model.promptTarget : nil
+        promptBar.set(target?.prompt)
+        let room = target == nil ? 0 : promptBar.width
+        if fullView.reservedRight != room { fullView.reservedRight = room; fullView.needsDisplay = true }
+    }
+
+    /// Picks a choice in the waiting agent's prompt; the Orca plugin types it if the prompt is still up.
+    private func answer(_ o: OrcaBridge.Prompt.Option) {
+        guard let a = model.promptTarget, let t = a.terminalId else { return }
+        OrcaBridge.answer(o.key, to: t)
+        answeredUntil = CACurrentMediaTime() + 2
+        promptBar.set(nil)
+        updatePromptBar()
     }
 
     @objc func showBar() {

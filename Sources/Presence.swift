@@ -11,6 +11,8 @@ enum ClaudePresence {
     static func isRunning() -> Bool {
         if !ignoreDesktop,
            !NSRunningApplication.runningApplications(withBundleIdentifier: CommandCatalog.desktopBundleId).isEmpty { return true }
+        // Agents in Orca (Codex and the others too), as its plugin reports them.
+        if OrcaBridge.hasAgents { return true }
         return cliRunning()
     }
 
