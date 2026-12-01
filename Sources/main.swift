@@ -504,6 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
     var timer: Timer?
     let statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let accountLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
     /// Bring the bar back on every status change, Ready included. Closing it with ✕ (or Hide)
     /// still works: it stays closed until Claude's status next changes.
@@ -867,6 +868,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         menu.delegate = self
         statusLine.isEnabled = false
         menu.addItem(statusLine)
+        accountLine.isEnabled = false
+        menu.addItem(accountLine)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Show on Touch Bar", action: #selector(showBar), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Hide from Touch Bar", action: #selector(hideBar), keyEquivalent: "").target = self
@@ -900,6 +903,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     func menuWillOpen(_ menu: NSMenu) {
         let s = model.scene()
         statusLine.title = "\(s.title.trimmingCharacters(in: CharacterSet(charactersIn: "."))) — \(s.subtitle)"
+        // Who is logged in: the Stats page leaves it out to make room when it shows Codex usage too.
+        if let a = ClaudeAccount.current() {
+            accountLine.title = "Account: \(a.name)" + (a.plan.isEmpty ? "" : " (\(a.plan.capitalized))")
+        } else {
+            accountLine.title = "Account: logged out"
+        }
     }
 
     @objc private func toggleAuto(_ sender: NSMenuItem) {

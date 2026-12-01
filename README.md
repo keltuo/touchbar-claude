@@ -38,6 +38,7 @@ Four buttons on the right of the bar switch pages:
 <img width="540" alt="The stats page: 5 hours 3%, week 23%, context 234k/1M, 11.6M tokens today, 4 prompts" src="docs/images/page-stats.png" />
 
 - **5 HOURS / WEEK:** how much of your plan you've used, with a bar that turns yellow then red, and when each limit resets (↻).
+- **CODEX:** if you use Codex too (in a terminal or in Orca), its plan usage: `4% · 6%` for 5 hours · week, and when the 5-hour limit resets (↻). It's read from Codex's own session logs (`~/.codex/sessions`, and Orca's Codex homes). To make room, the ACCOUNT chip steps aside while Codex is shown, and the menu bar icon's menu names the account.
 - **CONTEXT:** how full the current session's context window is.
 - **TOKENS TODAY · PROMPTS · SESSIONS:** totals since midnight across every session: Terminal, the Claude app, and Orca's agents (those under an Orca-managed account too).
 

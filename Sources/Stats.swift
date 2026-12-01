@@ -236,7 +236,7 @@ final class StatsView: NSView {
         Renderer.draw(c, bounds: NSRect(x: 0, y: 0, width: 46, height: bounds.height), scene: model.scene(), compact: true)
         let (d, l) = model.detailInfo()
         StatsRenderer.draw(c, bounds: bounds, account: ClaudeAccount.current(), usage: model.accountUsage(),
-                           details: d, limits: l, today: today.totals)
+                           codex: CodexUsage.latest(), details: d, limits: l, today: today.totals)
     }
 }
 
@@ -277,12 +277,21 @@ struct ChipRow {
 
 enum StatsRenderer {
     static func draw(_ c: CGContext, bounds: CGRect, account a: ClaudeAccount?, usage u: AccountUsage?,
-                     details d: SessionDetails?, limits l: Limits?, today t: TodayStats.Totals) {
+                     codex x: CodexUsage? = nil, details d: SessionDetails?, limits l: Limits?, today t: TodayStats.Totals) {
         var row = ChipRow(c, bounds: bounds, x: bounds.minX + 54)
         let w = DetailsRenderer.width
+        /// A plan limit: "5 HOURS ↻2h 54m" over a gauge and "64%".
+        func limit(_ name: String, _ used: Double, _ reset: Double?, joined: Bool) {
+            let label = reset.map { "\(name) ↻\(DetailsRenderer.resetIn($0))" } ?? name, value = "\(Int(used.rounded()))%"
+            let bar = max(40, ceil(w(label, ChipRow.labelFont) - w(value, ChipRow.valueFont)) - 6)
+            row.chip(label, value, gauge: used / 100, gaugeWidth: bar, joined: joined)
+        }
 
-        // Who is logged in: follows you when you log out and in with another account.
-        if let a {
+        // Who is logged in: follows you when you log out and in with another account. Left out when
+        // Codex usage is shown too, to make room (the menu bar icon's menu names the account).
+        if x != nil {
+            // no account chip
+        } else if let a {
             row.chip(a.plan.isEmpty ? "ACCOUNT" : "ACCOUNT · \(a.plan.uppercased())", a.name)
         } else {
             row.chip("ACCOUNT", "logged out", dim: true)
@@ -290,17 +299,30 @@ enum StatsRenderer {
 
         // Plan usage: account-wide, so shown even for Claude app sessions.
         if let u {
-            func limit(_ name: String, _ used: Double, _ reset: Double, joined: Bool) {
-                let label = "\(name) ↻\(DetailsRenderer.resetIn(reset))", value = "\(Int(used.rounded()))%"
-                let bar = max(40, ceil(w(label, ChipRow.labelFont) - w(value, ChipRow.valueFont)) - 6)
-                row.chip(label, value, gauge: used / 100, gaugeWidth: bar, joined: joined)
-            }
             if let used = u.fiveHour, let reset = u.fiveReset { limit("5 HOURS", used, reset, joined: false) }
             if let used = u.week, let reset = u.weekReset { limit("WEEK", used, reset, joined: u.fiveHour != nil) }
             let age = Date().timeIntervalSince(u.at)
             if age > Limits.freshFor { row.chip("AS OF", ago(age), joined: true, dim: true) }
         } else {
             row.chip("PLAN USAGE", "send a prompt in Terminal", dim: true)
+        }
+
+        // Codex's plan usage, when you use Codex too (in a terminal or in Orca). One chip, the way
+        // Orca's status bar shows it: 5-hour reset in the label, "5h% · week%", the gauge for 5 hours.
+        if let x {
+            let pct = { (v: Double) in "\(Int(v.rounded()))%" }
+            switch (x.fiveHour, x.week) {
+            case let (five?, week?):
+                let label = x.fiveReset.map { "CODEX ↻\(DetailsRenderer.resetIn($0))" } ?? "CODEX"
+                let value = "\(pct(five)) · \(pct(week))"
+                let bar = max(32, ceil(w(label, ChipRow.labelFont) - w(value, ChipRow.valueFont)) - 6)
+                row.chip(label, value, gauge: five / 100, gaugeWidth: bar)
+            case let (five?, nil): limit("CODEX 5H", five, x.fiveReset, joined: false)
+            case let (nil, week?): limit("CODEX WEEK", week, x.weekReset, joined: false)
+            default: break
+            }
+            let age = Date().timeIntervalSince(x.at)
+            if age > Limits.freshFor { row.chip("AS OF", ago(age), joined: true, dim: true) }
         }
 
         // The session the bar is about: how full its context is.
