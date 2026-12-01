@@ -178,7 +178,7 @@ To hear about new versions, click **Watch → Custom → Releases** at the top o
 ./install.sh --uninstall
 ```
 
-This removes the hooks, the status line, the login item and the app's files in `~/.claude/claudebar`. You can also turn Touchbar Claude off in Privacy & Security → Accessibility.
+This removes the hooks, the status line (or puts back the one you had, if Touchbar Claude chained in front of it), the Orca plugin, the login item and the app's files in `~/.claude/claudebar`. The app itself was built into this folder (`build/`): delete the folder to remove it too. You can also turn Touchbar Claude off in Privacy & Security → Accessibility.
 
 <br>
 
