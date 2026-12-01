@@ -42,7 +42,7 @@ Four buttons on the right of the bar switch pages:
 - **CONTEXT:** how full the current session's context window is.
 - **TOKENS TODAY · PROMPTS · SESSIONS:** totals since midnight across every session: Terminal, the Claude app, and Orca's agents (those under an Orca-managed account too).
 
-Plan usage is shared by your whole account, so the Stats page shows it even when you work in the Claude app. It comes from the last Terminal session that reported it, and shows **AS OF** with its age once it's more than 5 minutes old. If it says *send a prompt in Terminal*, run `claude` in Terminal once and send any message. (Agents under an Orca-managed account run Orca's own status line, so they don't report plan usage here. Orca shows it in its own status bar.)
+Plan usage is shared by your whole account, so the Stats page shows it wherever you work: in Terminal, the Claude app or Orca. It comes from Claude Code's own cache (in `~/.claude.json`) or from the last Terminal session's status line, whichever is newer, and shows **AS OF** with its age once it's more than 5 minutes old. If it says *send a prompt in Terminal*, run `claude` once and send any message.
 
 #### Works with Orca 🐋
 

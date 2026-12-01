@@ -53,8 +53,10 @@ struct ClaudeAccount: Equatable {
 
 // MARK: - Plan usage, shared by every session
 
-/// Plan usage (5-hour and weekly) is account-wide, so whichever Terminal session's status line saw
-/// it last knows it for all sessions, the Claude app's included (the app doesn't run status lines).
+/// Plan usage (5-hour and weekly) is account-wide, so whichever session saw it last knows it for all
+/// of them. Two sources, the newer wins: our status line's snapshots (Terminal sessions), and Claude
+/// Code's own cache in ~/.claude.json, which it keeps however it runs: in the Claude app, or in an app
+/// like Orca that brings its own status line.
 struct AccountUsage {
     var fiveHour: Double?, fiveReset: Double?
     var week: Double?, weekReset: Double?
@@ -63,6 +65,64 @@ struct AccountUsage {
     static let statusDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/status")
 
     static func latest(now: Date = Date(), dir: URL = statusDir) -> AccountUsage? {
+        switch (fromStatusLine(now: now, dir: dir), fromClaudeCache(now: now)) {
+        case let (line?, cached?): return line.at >= cached.at ? line : cached
+        case let (line, cached): return line ?? cached
+        }
+    }
+
+    /// Claude Code's cache of the account's usage ("cachedUsageUtilization" in .claude.json): your
+    /// config, and the Claude accounts Orca runs agents under, but only the logged-in account's.
+    static func fromClaudeCache(now: Date = Date(), files: [URL]? = nil,
+                                account: ClaudeAccount? = ClaudeAccount.current()) -> AccountUsage? {
+        var best: AccountUsage?
+        for url in files ?? claudeConfigFiles() {
+            guard let c = cachedUtilization(url), let fetched = (c["fetchedAtMs"] as? NSNumber)?.doubleValue,
+                  let util = c["utilization"] as? [String: Any] else { continue }
+            if let account, let id = c["accountUuid"] as? String, id != account.uuid { continue }
+            func window(_ key: String) -> (Double, Double)? {
+                guard let w = util[key] as? [String: Any], let used = (w["utilization"] as? NSNumber)?.doubleValue,
+                      let reset = (w["resets_at"] as? String).flatMap(isoSeconds), reset > now.timeIntervalSince1970 else { return nil }
+                return (used, reset)
+            }
+            var u = AccountUsage(at: Date(timeIntervalSince1970: fetched / 1000))
+            if let (used, reset) = window("five_hour") { u.fiveHour = used; u.fiveReset = reset }
+            if let (used, reset) = window("seven_day") { u.week = used; u.weekReset = reset }
+            if u.fiveHour != nil || u.week != nil, u.at > (best?.at ?? .distantPast) { best = u }
+        }
+        return best
+    }
+
+    /// ~/.claude.json (or CLAUDE_CONFIG_DIR's), and the .claude.json of each Claude account Orca manages.
+    static func claudeConfigFiles() -> [URL] {
+        var out = [ClaudeAccount.configURL]
+        let profiles = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/orca/claude-profiles")
+        for p in (try? FileManager.default.contentsOfDirectory(atPath: profiles.path)) ?? [] where !p.hasPrefix(".") {
+            out.append(profiles.appendingPathComponent(p).appendingPathComponent("home/.claude.json"))
+        }
+        return out
+    }
+
+    /// .claude.json can be large: parsed again only when it changes.
+    private static var cacheFiles: [String: (stamp: Date, value: [String: Any]?)] = [:]
+    private static func cachedUtilization(_ url: URL) -> [String: Any]? {
+        guard let stamp = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date else { return nil }
+        if let c = cacheFiles[url.path], c.stamp == stamp { return c.value }
+        let value = json(url)?["cachedUsageUtilization"] as? [String: Any]
+        cacheFiles[url.path] = (stamp, value)
+        return value
+    }
+
+    /// "2026-11-20T01:20:00.468410+00:00" (microseconds, which ISO8601DateFormatter can't read) as seconds.
+    static func isoSeconds(_ s: String) -> Double? {
+        let plain = s.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: plain)?.timeIntervalSince1970
+    }
+
+    /// Our status line's snapshots (~/.claude/claudebar/status), newest first.
+    static func fromStatusLine(now: Date = Date(), dir: URL = statusDir) -> AccountUsage? {
         let account = ClaudeAccount.current()
         for (url, saved) in statusFiles(dir) {
             guard ClaudeAccount.owns(url, current: account), let o = json(url), let rl = o["rate_limits"] as? [String: Any] else { continue }
