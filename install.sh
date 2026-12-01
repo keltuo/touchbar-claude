@@ -186,7 +186,8 @@ wanted = [
     ("UserPromptSubmit", None, "working"),
     ("PreToolUse", "*", "working"),
     ("PostToolUse", "*", "working"),
-    ("Notification", "permission_prompt", "waiting"),
+    ("PermissionRequest", None, "waiting"),        # the moment a permission prompt opens
+    ("Notification", "permission_prompt", "waiting"),   # older Claude Code: told a little later
     ("Stop", None, "done"),
     ("SessionEnd", None, "end"),
 ]

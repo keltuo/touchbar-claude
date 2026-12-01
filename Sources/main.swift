@@ -62,7 +62,7 @@ final class StatusModel {
 
     func tick() {
         let now = CACurrentMediaTime()
-        guard now - lastPoll >= 0.4 else { return }
+        guard now - lastPoll >= 0.2 else { return }
         lastPoll = now
         sessions = Self.readSessions()
         var m = computeMood()
@@ -103,13 +103,22 @@ final class StatusModel {
     }
 
     /// Adds Orca's agents. A Claude session that the hook already reports (same session id) stays
-    /// one session: the hook's (it knows the tool), told which Orca terminal it is in.
+    /// one session, told which Orca terminal it is in, and Orca's view of its state wins: Orca knows
+    /// of a permission prompt the moment it opens, while the hook may only hear of it seconds later.
     static func merged(hooks: [Session], orca: OrcaBridge.Snapshot?) -> [Session] {
         guard let orca, !orca.agents.isEmpty else { return hooks }
         var out = hooks
         for a in orca.agents {
             if let sid = a.sessionId, let i = out.firstIndex(where: { $0.id == sid }) {
+                let hook = out[i]
                 out[i].orca = a
+                out[i].state = a.mood
+                out[i].since = a.since
+                out[i].updated = max(hook.updated, a.updated)
+                // The hook saw the prompt start when it was already working; Orca may have joined late.
+                if !((hook.state == "working" || hook.state == "waiting") && hook.workStart > 0) { out[i].workStart = a.workStart }
+                // The tool: Orca's when it reports one, else the hook's while both say it's working.
+                out[i].tool = !a.tool.isEmpty ? a.tool : (a.mood == "working" && hook.state == "working" ? hook.tool : "")
                 continue
             }
             out.append(Session(id: "orca-" + a.key.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" },
