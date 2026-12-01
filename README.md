@@ -113,8 +113,11 @@ Usage limits only exist for Claude subscriptions, not API keys.
 
 You need a MacBook Pro with a Touch Bar and Xcode (or the Xcode Command Line Tools: `xcode-select --install`).
 
+> [!NOTE]
+> This is the `orca-support` branch of [keltuo/touchbar-claude](https://github.com/keltuo/touchbar-claude/tree/orca-support): Touchbar Claude+ with Orca support, until it's merged into [Touchbar Claude+](https://github.com/SyedAliAsghar-512/touchbar-claude). Clone this branch to get it. For Orca, also install the [Touchbar Claude plugin](https://github.com/keltuo/touchbar-claude-orca) (`./install.sh` offers it).
+
 ```bash
-git clone https://github.com/SyedAliAsghar-512/touchbar-claude.git
+git clone -b orca-support https://github.com/keltuo/touchbar-claude.git
 ```
 
 ```bash
