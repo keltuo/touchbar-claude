@@ -184,6 +184,30 @@ enum OrcaBridge {
 
     // MARK: Transcripts of Claude sessions Orca runs
 
+    /// Every folder that holds Claude Code transcripts (`projects/<project>/<session>.jsonl`): yours in
+    /// ~/.claude (or CLAUDE_CONFIG_DIR), and those of the Claude accounts Orca runs its agents under.
+    /// Orca starts Claude with its own profile folder, so its sessions never land in ~/.claude.
+    static func claudeProjectRoots() -> [URL] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        var roots = [home.appendingPathComponent(".claude/projects")]
+        if let env = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
+            roots.append(URL(fileURLWithPath: env).appendingPathComponent("projects"))
+        }
+        let profiles = home.appendingPathComponent("Library/Application Support/orca/claude-profiles")
+        for p in (try? fm.contentsOfDirectory(atPath: profiles.path)) ?? [] {
+            let base = profiles.appendingPathComponent(p)
+            for sub in ["home/.claude/projects", "home/projects"] {
+                let u = base.appendingPathComponent(sub)
+                var dir: ObjCBool = false
+                if fm.fileExists(atPath: u.path, isDirectory: &dir), dir.boolValue { roots.append(u) }
+            }
+        }
+        // The same folder by two names (a symlink, CLAUDE_CONFIG_DIR=~/.claude) only once.
+        var seen = Set<String>()
+        return roots.filter { seen.insert($0.resolvingSymlinksInPath().path).inserted }
+    }
+
     private static var transcriptCache: [String: String] = [:]
     private static var transcriptMiss: [String: Double] = [:]
 
@@ -195,19 +219,8 @@ enum OrcaBridge {
         if let miss = transcriptMiss[sessionId], now - miss < 10 { return nil }
         transcriptMiss[sessionId] = now
         let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
-        var roots = [home.appendingPathComponent(".claude/projects")]
-        if let env = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] {
-            roots.append(URL(fileURLWithPath: env).appendingPathComponent("projects"))
-        }
-        let profiles = home.appendingPathComponent("Library/Application Support/orca/claude-profiles")
-        for p in (try? fm.contentsOfDirectory(atPath: profiles.path)) ?? [] {
-            let base = profiles.appendingPathComponent(p)
-            roots.append(base.appendingPathComponent("home/.claude/projects"))
-            roots.append(base.appendingPathComponent("home/projects"))
-        }
         let file = "\(sessionId).jsonl"
-        for root in roots {
+        for root in claudeProjectRoots() {
             for project in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
                 let candidate = root.appendingPathComponent(project).appendingPathComponent(file).path
                 if fm.fileExists(atPath: candidate) {

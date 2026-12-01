@@ -110,7 +110,7 @@ struct AccountUsage {
 // MARK: - Today's totals across every session
 
 /// Tokens, prompts and sessions since midnight, read from all Claude Code transcripts
-/// (Terminal and the Claude app alike). Reads only the bytes added since the last pass.
+/// (Terminal, the Claude app and Orca's agents alike). Reads only the bytes added since the last pass.
 final class TodayStats {
     struct Totals: Equatable { var tokens = 0; var output = 0; var prompts = 0; var sessions = 0 }
 
@@ -151,9 +151,11 @@ final class TodayStats {
             startISO = iso.string(from: start)   // transcripts use the same UTC format, so strings compare in time order
             files = [:]; replies = [:]; prompts = []; sessionIds = []
         }
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
         let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
-        if let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) {
+        // A session seen through two folders still counts once: replies, prompts and sessions are
+        // kept by their ids.
+        for root in OrcaBridge.claudeProjectRoots() {
+            guard let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { continue }
             for case let url as URL in walk where url.pathExtension == "jsonl" {
                 guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true,
                       let m = v.contentModificationDate, m >= start else { continue }
