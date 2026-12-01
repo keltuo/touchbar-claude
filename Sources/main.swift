@@ -231,7 +231,7 @@ final class StatusModel {
     }
 
     func focusApp() -> NSRunningApplication? {
-        if focusSession?.orca != nil, let orca = OrcaBridge.app { return orca }
+        if let s = focusSession, s.orca != nil || isOrcaBackground(s), let orca = OrcaBridge.app { return orca }
         if let sid = focusSession?.id, let app = Self.hostApp(meta(sid)) { return app }
         // No session info: fall back to the Claude desktop app if it's open.
         return NSRunningApplication.runningApplications(withBundleIdentifier: CommandCatalog.desktopBundleId).first
@@ -286,6 +286,10 @@ final class StatusModel {
             }
             let lines = meta(s.id)
             let project = lines.count > 4 && !lines[4].isEmpty ? lines[4] : (lines.count > 1 ? (lines[1] as NSString).lastPathComponent : "")
+            if isOrcaBackground(s) {
+                return AgentEntry(id: s.id, title: project.isEmpty ? "Automation" : project, detail: "Orca bot",
+                                  state: state, terminalId: nil)
+            }
             let app = Self.hostApp(lines)?.localizedName ?? ""
             return AgentEntry(id: s.id, title: project.isEmpty ? "Claude" : project, detail: app.isEmpty ? "Claude" : app,
                               state: state, terminalId: nil)
@@ -296,6 +300,8 @@ final class StatusModel {
     func activate(_ e: AgentEntry) {
         if let t = e.terminalId, OrcaBridge.read() != nil {
             OrcaBridge.focus(t)
+        } else if e.detail == "Orca bot" {
+            OrcaBridge.app?.bringForward()   // no terminal to show: Orca itself
         } else {
             Self.hostApp(meta(e.id))?.bringForward()
         }
@@ -354,6 +360,10 @@ final class StatusModel {
                 let ws = place(a)
                 return Scene(mood: .waiting, t: t, title: name, subtitle: ws.isEmpty || ws == name ? a.displayName : ws)
             }
+            if !isPreview, !waiting.isEmpty, waiting.allSatisfy(isOrcaBackground) {
+                return Scene(mood: .waiting, t: t, title: "Needs you",
+                             subtitle: n > 1 ? "\(n) Orca automations need you" : "Orca automation needs you")
+            }
             if n == 1, !isPreview, let a = waiting.first?.orca {
                 sub = place(a).isEmpty ? "\(a.displayName) needs you in Orca" : "\(a.displayName) needs you · \(place(a))"
             }
@@ -381,6 +391,15 @@ final class StatusModel {
             }
             return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
         }
+    }
+
+    /// A session Orca started outside a terminal pane: one of its bots or automations (Claude Code's
+    /// entrypoint is "orca"). Orca's agent list leaves these out, so only our hooks report them, and
+    /// with no terminal they can't be answered from the bar.
+    func isOrcaBackground(_ s: Session) -> Bool {
+        guard s.orca == nil else { return false }
+        let lines = meta(s.id)
+        return lines.count > 7 && lines[7] == "orca"
     }
 
     /// What a session is called: the title its agent gives its terminal ("Fix the login bug"), without
